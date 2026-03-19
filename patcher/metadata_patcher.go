@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"metadata_patcher/config"
+	"metadata-patcher/config"
 	"os"
 	"strings"
 )

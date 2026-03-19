@@ -3,8 +3,8 @@ package main
 import (
 	"flag"
 	"fmt"
-	"metadata_patcher/config"
-	"metadata_patcher/patcher"
+	"metadata-patcher/config"
+	"metadata-patcher/patcher"
 )
 
 func main() {

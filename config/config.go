@@ -3,7 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
-	"metadata_patcher/utils"
+	"metadata-patcher/utils"
 	"os"
 	"strconv"
 	"time"

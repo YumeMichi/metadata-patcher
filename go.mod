@@ -1,3 +1,3 @@
-module metadata_patcher
+module metadata-patcher
 
 go 1.26.1
