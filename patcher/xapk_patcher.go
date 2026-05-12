@@ -51,7 +51,7 @@ func XapkPatcher() error {
 		return errors.New("output must be xapk or apk")
 	}
 
-	if err := isCommandAvailable("7z", "apktool", "zipalign", "apksigner"); err != nil {
+	if err := isCommandAvailable("apktool", "zipalign", "apksigner"); err != nil {
 		return err
 	}
 
@@ -74,7 +74,7 @@ func XapkPatcher() error {
 	ksPath, _ = filepath.Abs(ksPath)
 
 	// 1. Extract xapk
-	if err := runCmd("7z", "x", "-y", xapkPath, "-o"+workDir); err != nil {
+	if err := extractZipToDir(xapkPath, workDir); err != nil {
 		return fmt.Errorf("extract xapk failed: %w", err)
 	}
 
@@ -174,29 +174,18 @@ func XapkPatcher() error {
 	}
 
 	// 7. Repack xapk
-	args := []string{
-		"a", "-tzip",
-		filepath.Join(workDir, "dist.xapk"),
+	packFiles := []string{
 		"manifest.json",
 		filepath.Base(baseApk),
 	}
-
-	if utils.PathExists("icon.png") {
-		args = append(args, "icon.png")
+	if utils.PathExists(filepath.Join(workDir, "icon.png")) {
+		packFiles = append(packFiles, "icon.png")
 	}
-
 	for _, s := range signedSplits {
-		args = append(args, filepath.Base(s))
+		packFiles = append(packFiles, filepath.Base(s))
 	}
 
-	cmd := exec.Command("7z", args...)
-	cmd.Dir = workDir
-	if config.Conf.Verbose {
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-	}
-
-	if err := cmd.Run(); err != nil {
+	if err := createZipFromDir(filepath.Join(workDir, "dist.xapk"), workDir, packFiles); err != nil {
 		return err
 	}
 
@@ -343,6 +332,105 @@ func mergeLibDirFromApk(baseDir, splitPath string) (int, error) {
 	}
 
 	return merged, nil
+}
+
+func extractZipToDir(zipPath, targetDir string) error {
+	reader, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+
+	for _, file := range reader.File {
+		cleanPath := filepath.Clean(file.Name)
+		outPath := filepath.Join(targetDir, cleanPath)
+		rel, err := filepath.Rel(targetDir, outPath)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			return fmt.Errorf("invalid zip entry: %s", file.Name)
+		}
+
+		if file.FileInfo().IsDir() {
+			if err := os.MkdirAll(outPath, 0755); err != nil {
+				return err
+			}
+			continue
+		}
+
+		if err := os.MkdirAll(filepath.Dir(outPath), 0755); err != nil {
+			return err
+		}
+
+		in, err := file.Open()
+		if err != nil {
+			return err
+		}
+
+		out, err := os.Create(outPath)
+		if err != nil {
+			in.Close()
+			return err
+		}
+
+		if _, err := io.Copy(out, in); err != nil {
+			in.Close()
+			out.Close()
+			return err
+		}
+		in.Close()
+		out.Close()
+	}
+
+	return nil
+}
+
+func createZipFromDir(outPath, baseDir string, files []string) error {
+	output, err := os.Create(outPath)
+	if err != nil {
+		return err
+	}
+	defer output.Close()
+
+	writer := zip.NewWriter(output)
+	defer writer.Close()
+
+	for _, relPath := range files {
+		sourcePath := filepath.Join(baseDir, relPath)
+		if err := addFileToZip(writer, sourcePath, filepath.ToSlash(relPath)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func addFileToZip(writer *zip.Writer, filePath, entryName string) error {
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return nil
+	}
+
+	header, err := zip.FileInfoHeader(info)
+	if err != nil {
+		return err
+	}
+	header.Name = entryName
+	header.Method = zip.Deflate
+
+	zipEntry, err := writer.CreateHeader(header)
+	if err != nil {
+		return err
+	}
+
+	in, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	_, err = io.Copy(zipEntry, in)
+	return err
 }
 
 func runCmd(name string, args ...string) error {
