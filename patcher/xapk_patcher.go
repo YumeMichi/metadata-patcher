@@ -1,6 +1,7 @@
 package patcher
 
 import (
+	"archive/zip"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,6 +20,7 @@ var (
 	ksPath    = "patcher/askey.keystore"
 	ksPass    = "123456"
 	xapkFile  = flag.String("xapk", "", "xapk file")
+	outputFmt = flag.String("output", "xapk", "output format: xapk or apk")
 )
 
 type XapkManifest struct {
@@ -39,10 +41,14 @@ type ApkSet struct {
 
 func XapkPatcher() error {
 	if *xapkFile == "" {
-		if len(os.Args) == 1 {
+		if flag.NArg() == 0 {
 			return errors.New("xapk file is required")
 		}
-		*xapkFile = os.Args[1]
+		*xapkFile = flag.Arg(0)
+	}
+	*outputFmt = strings.ToLower(strings.TrimSpace(*outputFmt))
+	if *outputFmt != "xapk" && *outputFmt != "apk" {
+		return errors.New("output must be xapk or apk")
 	}
 
 	if err := isCommandAvailable("7z", "apktool", "zipalign", "apksigner"); err != nil {
@@ -113,6 +119,14 @@ func XapkPatcher() error {
 		return err
 	}
 
+	if *outputFmt == "apk" {
+		merged, usedSplits, err := mergeAbiSplitLibs(pkgDir, apkSet.SplitApks)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Merged %d native libraries from %d ABI splits\n", merged, usedSplits)
+	}
+
 	// 5. Repack base apk
 	if err := runCmd("apktool", "b", pkgDir); err != nil {
 		return err
@@ -132,6 +146,15 @@ func XapkPatcher() error {
 
 	if err := moveFile(signedBase, baseApk); err != nil {
 		return err
+	}
+
+	if *outputFmt == "apk" {
+		distApk := filepath.Join(workDir, "dist.apk")
+		if err := moveFile(baseApk, distApk); err != nil {
+			return err
+		}
+		fmt.Println("apk patched successfully")
+		return nil
 	}
 
 	// 6. Sign split apk
@@ -231,6 +254,95 @@ func signApk(inFile, outFile string) error {
 		"--out", outFile,
 		inFile,
 	)
+}
+
+func mergeAbiSplitLibs(baseDir string, splitApks []string) (int, int, error) {
+	mergedFiles := 0
+	usedSplits := 0
+
+	for _, split := range splitApks {
+		if !isAbiSplit(split) {
+			continue
+		}
+
+		count, err := mergeLibDirFromApk(baseDir, split)
+		if err != nil {
+			return 0, 0, err
+		}
+		if count > 0 {
+			usedSplits++
+			mergedFiles += count
+		}
+	}
+
+	return mergedFiles, usedSplits, nil
+}
+
+func isAbiSplit(splitPath string) bool {
+	name := strings.ToLower(filepath.Base(splitPath))
+	tokens := []string{
+		"arm64_v8a",
+		"armeabi_v7a",
+		"x86_64",
+		"x86",
+		"riscv64",
+	}
+
+	for _, token := range tokens {
+		if strings.Contains(name, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeLibDirFromApk(baseDir, splitPath string) (int, error) {
+	reader, err := zip.OpenReader(splitPath)
+	if err != nil {
+		return 0, fmt.Errorf("open split apk failed: %s: %w", splitPath, err)
+	}
+	defer reader.Close()
+
+	merged := 0
+	for _, file := range reader.File {
+		entryPath := filepath.ToSlash(file.Name)
+		if file.FileInfo().IsDir() || !strings.HasPrefix(entryPath, "lib/") {
+			continue
+		}
+
+		cleanPath := filepath.Clean(file.Name)
+		targetPath := filepath.Join(baseDir, cleanPath)
+		rel, err := filepath.Rel(baseDir, targetPath)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			return 0, fmt.Errorf("invalid split lib entry: %s", file.Name)
+		}
+
+		if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
+			return 0, err
+		}
+
+		src, err := file.Open()
+		if err != nil {
+			return 0, err
+		}
+
+		dst, err := os.Create(targetPath)
+		if err != nil {
+			src.Close()
+			return 0, err
+		}
+
+		if _, err := io.Copy(dst, src); err != nil {
+			src.Close()
+			dst.Close()
+			return 0, err
+		}
+		src.Close()
+		dst.Close()
+		merged++
+	}
+
+	return merged, nil
 }
 
 func runCmd(name string, args ...string) error {
