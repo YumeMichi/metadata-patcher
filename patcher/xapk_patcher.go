@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -96,7 +97,11 @@ func XapkPatcher() error {
 
 	// 3. Extract base apk
 	pkgDir := filepath.Join(workDir, manifest.PackageName)
-	if err := runCmd("apktool", "d", "-r", "-f", apkSet.BaseApk, "-o", pkgDir); err != nil {
+	decodeArgs := []string{"d", "-f", apkSet.BaseApk, "-o", pkgDir}
+	if *outputFmt != "apk" {
+		decodeArgs = []string{"d", "-r", "-f", apkSet.BaseApk, "-o", pkgDir}
+	}
+	if err := runCmd("apktool", decodeArgs...); err != nil {
 		return err
 	}
 
@@ -120,6 +125,10 @@ func XapkPatcher() error {
 	}
 
 	if *outputFmt == "apk" {
+		if err := patchManifestForUniversalApk(filepath.Join(pkgDir, "AndroidManifest.xml")); err != nil {
+			return err
+		}
+
 		merged, usedSplits, err := mergeAbiSplitLibs(pkgDir, apkSet.SplitApks)
 		if err != nil {
 			return err
@@ -431,6 +440,37 @@ func addFileToZip(writer *zip.Writer, filePath, entryName string) error {
 
 	_, err = io.Copy(zipEntry, in)
 	return err
+}
+
+func patchManifestForUniversalApk(manifestPath string) error {
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return err
+	}
+
+	content := string(data)
+
+	// Android App Bundle base APKs may mark split ABI as required.
+	// Remove these flags so the merged universal APK can be installed directly.
+	attrPatterns := []string{
+		`\s+android:requiredSplitTypes="[^"]*"`,
+		`\s+android:splitTypes="[^"]*"`,
+	}
+	for _, p := range attrPatterns {
+		re := regexp.MustCompile(p)
+		content = re.ReplaceAllString(content, "")
+	}
+
+	metaPatterns := []string{
+		`(?s)\s*<meta-data[^>]*android:name="com\.android\.vending\.splits\.required"[^>]*/>`,
+		`(?s)\s*<meta-data[^>]*android:name="com\.android\.vending\.splits"[^>]*/>`,
+	}
+	for _, p := range metaPatterns {
+		re := regexp.MustCompile(p)
+		content = re.ReplaceAllString(content, "")
+	}
+
+	return os.WriteFile(manifestPath, []byte(content), 0644)
 }
 
 func runCmd(name string, args ...string) error {
