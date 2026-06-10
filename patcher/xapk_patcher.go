@@ -21,7 +21,7 @@ var (
 	ksPath    = "patcher/askey.keystore"
 	ksPass    = "123456"
 	xapkFile  = flag.String("xapk", "", "xapk file")
-	outputFmt = flag.String("output", "xapk", "output format: xapk or apk")
+	outputFmt = flag.String("output", "apk", "output format: xapk or apk")
 )
 
 type XapkManifest struct {
