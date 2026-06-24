@@ -40,6 +40,13 @@ type ApkSet struct {
 	SplitApks []string
 }
 
+type SplitMergeStats struct {
+	LibFiles    int
+	AssetFiles  int
+	UsedSplits  int
+	SkippedApks int
+}
+
 func XapkPatcher() error {
 	if *xapkFile == "" {
 		if flag.NArg() == 0 {
@@ -133,11 +140,16 @@ func XapkPatcher() error {
 			return err
 		}
 
-		merged, usedSplits, err := mergeAbiSplitLibs(pkgDir, apkSet.SplitApks)
+		stats, err := mergeSplitApkContents(pkgDir, apkSet.SplitApks)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Merged %d native libraries from %d ABI splits\n", merged, usedSplits)
+		fmt.Printf(
+			"Merged %d native libraries and %d asset files from %d splits\n",
+			stats.LibFiles,
+			stats.AssetFiles,
+			stats.UsedSplits,
+		)
 	}
 
 	// 5. Repack base apk
@@ -258,57 +270,48 @@ func signApk(inFile, outFile string) error {
 	)
 }
 
-func mergeAbiSplitLibs(baseDir string, splitApks []string) (int, int, error) {
-	mergedFiles := 0
-	usedSplits := 0
+func mergeSplitApkContents(baseDir string, splitApks []string) (*SplitMergeStats, error) {
+	stats := &SplitMergeStats{}
 
 	for _, split := range splitApks {
-		if !isAbiSplit(split) {
+		libCount, assetCount, err := mergeSelectedEntriesFromApk(baseDir, split)
+		if err != nil {
+			return nil, err
+		}
+		if libCount == 0 && assetCount == 0 {
+			stats.SkippedApks++
 			continue
 		}
 
-		count, err := mergeLibDirFromApk(baseDir, split)
-		if err != nil {
-			return 0, 0, err
-		}
-		if count > 0 {
-			usedSplits++
-			mergedFiles += count
-		}
+		stats.UsedSplits++
+		stats.LibFiles += libCount
+		stats.AssetFiles += assetCount
 	}
 
-	return mergedFiles, usedSplits, nil
+	return stats, nil
 }
 
-func isAbiSplit(splitPath string) bool {
-	name := strings.ToLower(filepath.Base(splitPath))
-	tokens := []string{
-		"arm64_v8a",
-		"armeabi_v7a",
-		"x86_64",
-		"x86",
-		"riscv64",
-	}
-
-	for _, token := range tokens {
-		if strings.Contains(name, token) {
-			return true
-		}
-	}
-	return false
-}
-
-func mergeLibDirFromApk(baseDir, splitPath string) (int, error) {
+func mergeSelectedEntriesFromApk(baseDir, splitPath string) (int, int, error) {
 	reader, err := zip.OpenReader(splitPath)
 	if err != nil {
-		return 0, fmt.Errorf("open split apk failed: %s: %w", splitPath, err)
+		return 0, 0, fmt.Errorf("open split apk failed: %s: %w", splitPath, err)
 	}
 	defer reader.Close()
 
-	merged := 0
+	libMerged := 0
+	assetMerged := 0
 	for _, file := range reader.File {
 		entryPath := filepath.ToSlash(file.Name)
-		if file.FileInfo().IsDir() || !strings.HasPrefix(entryPath, "lib/") {
+		if file.FileInfo().IsDir() {
+			continue
+		}
+
+		switch {
+		case strings.HasPrefix(entryPath, "lib/"):
+			libMerged++
+		case strings.HasPrefix(entryPath, "assets/"):
+			assetMerged++
+		default:
 			continue
 		}
 
@@ -316,35 +319,34 @@ func mergeLibDirFromApk(baseDir, splitPath string) (int, error) {
 		targetPath := filepath.Join(baseDir, cleanPath)
 		rel, err := filepath.Rel(baseDir, targetPath)
 		if err != nil || strings.HasPrefix(rel, "..") {
-			return 0, fmt.Errorf("invalid split lib entry: %s", file.Name)
+			return 0, 0, fmt.Errorf("invalid split entry: %s", file.Name)
 		}
 
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0755); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 
 		src, err := file.Open()
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 
 		dst, err := os.Create(targetPath)
 		if err != nil {
 			src.Close()
-			return 0, err
+			return 0, 0, err
 		}
 
 		if _, err := io.Copy(dst, src); err != nil {
 			src.Close()
 			dst.Close()
-			return 0, err
+			return 0, 0, err
 		}
 		src.Close()
 		dst.Close()
-		merged++
 	}
 
-	return merged, nil
+	return libMerged, assetMerged, nil
 }
 
 func extractZipToDir(zipPath, targetDir string) error {
