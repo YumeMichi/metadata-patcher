@@ -194,6 +194,10 @@ func (meta *MetadataFile) WriteToNewFile(filename string) error {
 }
 
 func MetadataPatcher(inFile, outFile string, patcher []config.Patcher) error {
+	if len(patcher) == 0 {
+		return nil
+	}
+
 	// Replace "global-metadata.dat" with your actual file name
 	meta, err := NewMetadataFile(inFile)
 	if err != nil {

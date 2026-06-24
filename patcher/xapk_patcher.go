@@ -106,22 +106,26 @@ func XapkPatcher() error {
 	}
 
 	// 4. Patch global-metadata.dat
-	metaPath := filepath.Join(
-		pkgDir,
-		"assets/bin/Data/Managed/Metadata/global-metadata.dat",
-	)
-	tempMetaPath := filepath.Join(workDir, "global-metadata.dat")
+	if len(config.Conf.Patcher) == 0 {
+		fmt.Println("Skip global-metadata.dat patch: config.patcher is empty")
+	} else {
+		metaPath := filepath.Join(
+			pkgDir,
+			"assets/bin/Data/Managed/Metadata/global-metadata.dat",
+		)
+		tempMetaPath := filepath.Join(workDir, "global-metadata.dat")
 
-	if !utils.PathExists(metaPath) {
-		return errors.New("global-metadata.dat not found")
-	}
+		if !utils.PathExists(metaPath) {
+			return errors.New("global-metadata.dat not found")
+		}
 
-	if err := MetadataPatcher(metaPath, tempMetaPath, config.Conf.Patcher); err != nil {
-		return err
-	}
+		if err := MetadataPatcher(metaPath, tempMetaPath, config.Conf.Patcher); err != nil {
+			return err
+		}
 
-	if err := moveFile(tempMetaPath, metaPath); err != nil {
-		return err
+		if err := moveFile(tempMetaPath, metaPath); err != nil {
+			return err
+		}
 	}
 
 	if *outputFmt == "apk" {
